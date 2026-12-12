@@ -4,48 +4,16 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import retrofit2.Retrofit
-import retrofit2.converter.gson.GsonConverterFactory
-import retrofit2.http.GET
-import retrofit2.http.Path
+import kotlinx.coroutines.withContext
 
-// --- Modele ---
-data class CharacterResponse(val results: List<Character>)
-
-data class Character(
-    val id: Int,
-    val name: String,
-    val status: String,
-    val species: String,
-    val gender: String,
-    val image: String
-)
-
-// --- API ---
-interface RickApi {
-    @GET("character")
-    suspend fun getCharacters(): CharacterResponse
-
-    @GET("character/{id}")
-    suspend fun getCharacter(@Path("id") id: Int): Character
-}
-
-val api: RickApi = Retrofit.Builder()
-    .baseUrl("https://rickandmortyapi.com/api/")
-    .addConverterFactory(GsonConverterFactory.create())
-    .build()
-    .create(RickApi::class.java)
-
-// --- UI ---
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,65 +24,76 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun App() {
     val scope = rememberCoroutineScope()
-    var characters by remember { mutableStateOf<List<Character>>(emptyList()) }
-    var selected by remember { mutableStateOf<Character?>(null) }
-    var idText by remember { mutableStateOf("1") }
-    var error by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf("Gotowe. Uruchom serwer i zacznij od kroku 1.") }
+    var encrypted by remember { mutableStateOf("") }
+    var decrypted by remember { mutableStateOf("") }
+
+    // wspólna obsługa błędów dla wszystkich przycisków
+    fun run(action: suspend () -> Unit) = scope.launch {
+        try {
+            action()
+        } catch (e: Exception) {
+            status = "Błąd: ${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
 
     Column(
-        Modifier
+        modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
             .systemBarsPadding()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Przycisk 1: lista postaci
-        Button(onClick = {
-            scope.launch {
-                try {
-                    characters = api.getCharacters().results
-                    error = null
-                } catch (e: Exception) {
-                    error = e.message
-                }
+        Text("Szyfrowanie hybrydowe RSA + AES", style = MaterialTheme.typography.titleLarge)
+
+        Button(modifier = Modifier.fillMaxWidth(), onClick = {
+            run {
+                status = "Generuję klucz RSA..."
+                val pub = withContext(Dispatchers.Default) { CryptoManager.getPublicKeyBase64() }
+                val res = api.registerKey(KeyRequest(pub))
+                status = "Klucz wysłany, status: ${res.status}"
             }
-        }) { Text("Pobierz wszystkie postacie") }
+        }) { Text("1. Generuj i wyślij klucz publiczny") }
 
-        // Przycisk 2: postać po ID
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = idText,
-                onValueChange = { idText = it },
-                label = { Text("ID") },
-                modifier = Modifier.width(100.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = {
-                scope.launch {
-                    try {
-                        selected = api.getCharacter(idText.toIntOrNull() ?: 1)
-                        error = null
-                    } catch (e: Exception) {
-                        error = e.message
-                    }
+        Button(modifier = Modifier.fillMaxWidth(), onClick = {
+            run {
+                status = "Pobieram wspólny sekret..."
+                val res = api.getSecret()
+                val bits = withContext(Dispatchers.Default) {
+                    CryptoManager.decryptAesKey(res.encrypted_secret)
                 }
-            }) { Text("Pobierz po ID") }
-        }
-
-        error?.let { Text("Błąd: $it", color = Color.Red) }
-
-        // Dane konkretnej postaci
-        selected?.let { c ->
-            Text(
-                "ID: ${c.id}\nImię: ${c.name}\nStatus: ${c.status}\nGatunek: ${c.species}\nPłeć: ${c.gender}",
-                Modifier.padding(vertical = 8.dp)
-            )
-        }
-
-        // Lista postaci
-        LazyColumn {
-            items(characters) { c ->
-                Text("${c.id}. ${c.name} – ${c.species}", Modifier.padding(8.dp))
+                status = "Otrzymano klucz AES, długość: $bits bitów"
             }
+        }) { Text("2. Odbierz wspólny sekret AES") }
+
+        Button(modifier = Modifier.fillMaxWidth(), onClick = {
+            run {
+                if (CryptoManager.aesKey == null) {
+                    status = "Najpierw krok 2"
+                    return@run
+                }
+                status = "Pobieram wiadomość..."
+                val res = api.getMessage()
+                encrypted = res.ciphertext
+                decrypted = CryptoManager.decryptMessage(res.ciphertext)
+                status = "Wiadomość odszyfrowana (AES-GCM)"
+            }
+        }) { Text("3. Odbierz i odszyfruj wiadomość") }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Text("Status: $status", modifier = Modifier.padding(12.dp))
         }
+
+        OutlinedTextField(
+            value = encrypted, onValueChange = {}, readOnly = true,
+            label = { Text("Szyfrogram (Base64: iv || ciphertext || tag)") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = decrypted, onValueChange = {}, readOnly = true,
+            label = { Text("Odszyfrowana wiadomość") },
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
